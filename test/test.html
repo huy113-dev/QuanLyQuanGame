@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2D Tutorial Game - Bridge & Chase</title>
+    <style>
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            background: #e2e8f0; 
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+        }
+        canvas { 
+            display: block; 
+            background: #ffffff; 
+            border: 2px solid #333;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+    </style>
+</head>
+<body>
+
+<canvas id="gameCanvas" width="800" height="400"></canvas>
+
+<script>
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+// --- Cấu hình nhân vật ---
+const player = {
+    x: 50,
+    y: 300,
+    width: 30,
+    height: 50,
+    normalHeight: 50,
+    crouchHeight: 25,
+    speed: 5,
+    dx: 0,
+    dy: 0,
+    jumpPower: -10,
+    gravity: 0.5,
+    grounded: false,
+    touchingWall: false,
+    isCrouching: false,
+    checkpointX: 50,
+    checkpointY: 300
+};
+
+// --- Cấu hình địa hình ---
+const platforms = [
+    // Khu vực 1, 2, 3, 4 (Cũ)
+    { x: -200, y: 350, width: 1000, height: 50 },
+    { x: 300, y: 280, width: 80, height: 70 },  
+    { x: 750, y: 150, width: 80, height: 250 }, 
+    { x: 830, y: 350, width: 600, height: 50 }, 
+    { x: 1100, y: 0, width: 250, height: 305 }, 
+    { x: 1430, y: 350, width: 170, height: 50 }, 
+    { x: 1800, y: 350, width: 200, height: 50 }, 
+
+    // Khu vực 5: Công tắc & Thùng đá
+    { x: 2350, y: 350, width: 250, height: 50 }, 
+    { x: 2900, y: 150, width: 50, height: 400 }, 
+    
+    // Khu vực 6: Bờ vực trước cầu (Sửa lại)
+    { x: 2950, y: 150, width: 100, height: 50 }, 
+
+    // [Cây cầu sẽ nằm ở khoảng x = 3050 đến 3350]
+
+    // Khu vực 7: Vực sâu bên dưới (Địa điểm khác)
+    { x: 2800, y: 850, width: 2000, height: 50 }, // Đáy vực
+    { x: 2800, y: 150, width: 50, height: 750 },  // Tường cản bên trái dưới vực
+    { x: 4800, y: 150, width: 50, height: 750 }   // Tường cản bên phải đáy vực
+];
+
+// --- Các Thực thể khác ---
+const spikes = [
+    { x: 1600, y: 380, width: 200, height: 30 },
+    { x: 2600, y: 380, width: 300, height: 30 } 
+];
+
+const movingPlatforms = [
+    { x: 2050, y: 250, width: 120, height: 20, minX: 2000, maxX: 2300, speed: 2, dir: 1 }
+];
+
+const triggerSwitch = { x: 2450, y: 310, width: 30, height: 40, activated: false };
+const fallingBlock = { x: 2750, y: -300, width: 80, height: 80, dy: 0, gravity: 0.5, targetY: 280, isFalling: false };
+
+// --- CƠ CHẾ MỚI: Cầu gãy ---
+const bridge = { 
+    x: 3050, y: 150, width: 300, height: 20, 
+    isBroken: false 
+};
+
+// --- CƠ CHẾ MỚI: Quái vật truy đuổi ---
+const enemy = {
+    x: 4200, y: 800, width: 40, height: 50,
+    startX: 4200,
+    speed: 4.5, // Tốc độ chạy khá nhanh để tạo áp lực
+    dx: 0,
+    isChasing: false,
+    detectRange: 450 // Khoảng cách phát hiện player
+};
+
+// --- Cấu hình Đích Đến (Dời xuống cuối vực sâu) ---
+const finishFlag = { x: 4600, y: 750, width: 40, height: 100 };
+let isVictory = false;
+
+// --- Biến Camera ---
+let cameraX = 0;
+let cameraY = 0; // Thêm camera Y để rơi xuống vực
+
+// --- Xử lý bàn phím ---
+const keys = {};
+window.addEventListener("keydown", (e) => keys[e.code] = true);
+window.addEventListener("keyup", (e) => keys[e.code] = false);
+
+function checkCollision(rect1, rect2) {
+    return rect1.x < rect2.x + rect2.width &&
+           rect1.x + rect1.width > rect2.x &&
+           rect1.y < rect2.y + rect2.height &&
+           rect1.y + rect1.height > rect2.y;
+}
+
+function update() {
+    if (isVictory) return;
+
+    // --- Cập nhật Checkpoint ---
+    if (player.x > 850 && player.x < 900) { player.checkpointX = 850; player.checkpointY = 300; }
+    if (player.x > 1450 && player.x < 1500) { player.checkpointX = 1450; player.checkpointY = 300; }
+    if (player.x > 1850 && player.x < 1900) { player.checkpointX = 1850; player.checkpointY = 300; }
+    if (player.x > 2350 && player.x < 2400) { player.checkpointX = 2380; player.checkpointY = 300; }
+    // Checkpoint dưới đáy vực
+    if (player.y > 600 && player.grounded) { 
+        player.checkpointX = 2950; 
+        player.checkpointY = 800; 
+    }
+
+    // --- Logic Thùng đá ---
+    if (!triggerSwitch.activated && checkCollision(player, triggerSwitch)) {
+        triggerSwitch.activated = true;
+        fallingBlock.isFalling = true; 
+    }
+
+    if (fallingBlock.isFalling) {
+        if (fallingBlock.y < fallingBlock.targetY) {
+            fallingBlock.dy += fallingBlock.gravity;
+            fallingBlock.y += fallingBlock.dy;
+        } else {
+            fallingBlock.y = fallingBlock.targetY;
+            fallingBlock.dy = 0;
+        }
+    }
+
+    // --- LOGIC CẦU GÃY ---
+    // Cầu gãy khi người chơi đi đến giữa cầu
+    if (!bridge.isBroken && player.x > bridge.x + bridge.width / 3 && player.y <= bridge.y) {
+        bridge.isBroken = true;
+    }
+
+    // --- LOGIC QUÁI VẬT TRUY ĐUỔI ---
+    if (player.y > 600) { // Khi người chơi đã rơi xuống vực
+        let dist = enemy.x - player.x;
+        
+        // Phát hiện
+        if (Math.abs(dist) < enemy.detectRange) {
+            enemy.isChasing = true;
+        }
+
+        // Truy đuổi
+        if (enemy.isChasing) {
+            if (player.x < enemy.x) enemy.dx = -enemy.speed;
+            else enemy.dx = enemy.speed;
+            enemy.x += enemy.dx;
+        }
+
+        // Chết vì quái vật
+        if (checkCollision(player, enemy)) {
+            player.x = player.checkpointX;
+            player.y = player.checkpointY;
+            player.dy = 0;
+            enemy.isChasing = false; // Reset trạng thái quái vật
+            enemy.x = enemy.startX;
+        }
+    }
+
+    // --- Xử lý Ngồi ---
+    if (keys["ArrowDown"]) {
+        if (!player.isCrouching) {
+            player.isCrouching = true;
+            player.height = player.crouchHeight;
+            player.y += (player.normalHeight - player.crouchHeight); 
+            player.speed = 2.5; 
+        }
+    } else {
+        if (player.isCrouching) {
+            let canStandUp = true;
+            let testPlayer = {
+                x: player.x,
+                y: player.y - (player.normalHeight - player.crouchHeight),
+                width: player.width,
+                height: player.normalHeight
+            };
+            
+            let currentPlatforms = [...platforms, ...movingPlatforms, fallingBlock];
+            if (!bridge.isBroken) currentPlatforms.push(bridge); // Thêm cầu vào hệ thống va chạm nếu chưa gãy
+
+            currentPlatforms.forEach(p => {
+                if (checkCollision(testPlayer, p)) canStandUp = false;
+            });
+
+            if (canStandUp) {
+                player.isCrouching = false;
+                player.height = player.normalHeight;
+                player.y -= (player.normalHeight - player.crouchHeight);
+                player.speed = 5; 
+            }
+        }
+    }
+
+    // --- Di chuyển ngang ---
+    if (keys["ArrowRight"]) player.dx = player.speed;
+    else if (keys["ArrowLeft"]) player.dx = -player.speed;
+    else player.dx = 0;
+
+    player.x += player.dx;
+    player.touchingWall = false;
+
+    movingPlatforms.forEach(mp => {
+        mp.x += mp.speed * mp.dir;
+        if (mp.x > mp.maxX || mp.x < mp.minX) mp.dir *= -1;
+    });
+
+    let activePlatforms = [...platforms, ...movingPlatforms, fallingBlock];
+    if (!bridge.isBroken) activePlatforms.push(bridge); // Cầu rắn chắc nếu chưa gãy
+
+    activePlatforms.forEach(platform => {
+        if (checkCollision(player, platform)) {
+            if (player.dx > 0) {
+                player.x = platform.x - player.width; 
+                player.touchingWall = true; 
+            } else if (player.dx < 0) {
+                player.x = platform.x + platform.width; 
+                player.touchingWall = true; 
+            }
+        }
+    });
+
+    // --- Di chuyển dọc (Nhảy và Rơi) ---
+    if (keys["ArrowUp"]) {
+        if (player.grounded && !player.isCrouching) { 
+            player.dy = player.jumpPower; 
+            player.grounded = false;
+        } else if (player.touchingWall && player.dy > 0 && !player.isCrouching) {
+            player.dy = player.jumpPower * 0.8; 
+        }
+    }
+
+    player.dy += player.gravity;
+    player.y += player.dy;
+    player.grounded = false;
+
+    let onMovingPlatform = null;
+
+    activePlatforms.forEach(platform => {
+        if (checkCollision(player, platform)) {
+            if (player.dy > 0) {
+                player.y = platform.y - player.height;
+                player.dy = 0;
+                player.grounded = true;
+                if (movingPlatforms.includes(platform)) onMovingPlatform = platform;
+            } else if (player.dy < 0) {
+                player.y = platform.y + platform.height;
+                player.dy = 0;
+            }
+        }
+    });
+
+    if (onMovingPlatform) player.x += onMovingPlatform.speed * onMovingPlatform.dir;
+
+    if (checkCollision(player, finishFlag)) isVictory = true;
+
+    // Giới hạn bản đồ và rơi xuống vực thẳm tuyệt đối
+    if (player.x < 0) player.x = 0;
+    if (player.y > 1500) { // Nới rộng vực thẳm do có map ngầm
+        player.x = player.checkpointX;
+        player.y = player.checkpointY;
+        player.dy = 0;
+    }
+
+    // Chạm gai
+    spikes.forEach(spike => {
+        if (checkCollision(player, spike)) {
+            player.x = player.checkpointX;
+            player.y = player.checkpointY;
+            player.dy = 0;
+        }
+    });
+
+    // --- CẬP NHẬT CAMERA CẢ X VÀ Y ---
+    let targetCameraX = player.x - canvas.width / 3;
+    let targetCameraY = player.y - canvas.height / 2 + 50; 
+    
+    if (targetCameraX < 0) targetCameraX = 0;
+    if (targetCameraY < 0) targetCameraY = 0; // Không cho nhìn ngược lên bầu trời quá xa
+    
+    cameraX += (targetCameraX - cameraX) * 0.1;
+    cameraY += (targetCameraY - cameraY) * 0.1;
+
+    draw();
+    requestAnimationFrame(update);
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    ctx.translate(-cameraX, -cameraY); // Di chuyển cả màn hình theo Y
+
+    // Nền đất và Tường
+    ctx.fillStyle = "#2d3748";
+    platforms.forEach(p => {
+        ctx.beginPath();
+        ctx.roundRect(p.x, p.y, p.width, p.height, 4);
+        ctx.fill();
+    });
+
+    // Bệ di chuyển
+    ctx.fillStyle = "#4a5568";
+    movingPlatforms.forEach(p => {
+        ctx.beginPath(); ctx.roundRect(p.x, p.y, p.width, p.height, 4); ctx.fill();
+    });
+
+    // Công tắc & Thùng đá
+    ctx.fillStyle = triggerSwitch.activated ? "#48bb78" : "#e53e3e"; 
+    ctx.fillRect(triggerSwitch.x, triggerSwitch.y, triggerSwitch.width, triggerSwitch.height);
+    ctx.fillStyle = "#1a202c";
+    ctx.fillRect(triggerSwitch.x + 10, triggerSwitch.activated ? triggerSwitch.y + 20 : triggerSwitch.y - 10, 10, 20); 
+
+    ctx.fillStyle = "#a0aec0";
+    ctx.fillRect(fallingBlock.x, fallingBlock.y, fallingBlock.width, fallingBlock.height);
+    ctx.strokeStyle = "#4a5568"; ctx.lineWidth = 2; ctx.strokeRect(fallingBlock.x, fallingBlock.y, fallingBlock.width, fallingBlock.height);
+    ctx.beginPath();
+    ctx.moveTo(fallingBlock.x + 26, fallingBlock.y); ctx.lineTo(fallingBlock.x + 26, fallingBlock.y + fallingBlock.height);
+    ctx.moveTo(fallingBlock.x + 53, fallingBlock.y); ctx.lineTo(fallingBlock.x + 53, fallingBlock.y + fallingBlock.height);
+    ctx.moveTo(fallingBlock.x, fallingBlock.y + 26); ctx.lineTo(fallingBlock.x + fallingBlock.width, fallingBlock.y + 26);
+    ctx.moveTo(fallingBlock.x, fallingBlock.y + 53); ctx.lineTo(fallingBlock.x + fallingBlock.width, fallingBlock.y + 53);
+    ctx.stroke();
+
+    if (fallingBlock.y < fallingBlock.targetY) {
+        ctx.strokeStyle = "#1a202c"; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(fallingBlock.x + fallingBlock.width / 2, -100); ctx.lineTo(fallingBlock.x + fallingBlock.width / 2, fallingBlock.y); ctx.stroke();
+    }
+
+    // --- VẼ CÂY CẦU (MỚI) ---
+    if (!bridge.isBroken) {
+        ctx.fillStyle = "#8B4513"; // Màu gỗ
+        ctx.fillRect(bridge.x, bridge.y, bridge.width, bridge.height);
+    } else {
+        // Vẽ 2 nửa cầu gãy thòng xuống
+        ctx.strokeStyle = "#8B4513";
+        ctx.lineWidth = 15;
+        ctx.lineCap = "square";
+        ctx.beginPath();
+        // Nửa trái
+        ctx.moveTo(bridge.x, bridge.y + 10);
+        ctx.lineTo(bridge.x + 80, bridge.y + 150);
+        // Nửa phải (nằm xa bên phải)
+        ctx.moveTo(bridge.x + bridge.width, bridge.y + 10);
+        ctx.lineTo(bridge.x + bridge.width - 80, bridge.y + 150);
+        ctx.stroke();
+        
+        ctx.fillStyle = "#e53e3e";
+        ctx.font = "bold 20px Arial";
+        ctx.fillText("Gãy cầu!", bridge.x + bridge.width/2, bridge.y + 100);
+    }
+
+    // --- ĐỊA ĐIỂM DƯỚI VỰC ---
+    // Trang trí xe bò gãy dưới vực
+    ctx.strokeStyle = "#4a5568";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(3000, 820, 60, 20); // Thùng xe
+    ctx.beginPath(); ctx.arc(3010, 840, 10, 0, Math.PI*2); ctx.stroke(); // Bánh 1
+    ctx.beginPath(); ctx.arc(3050, 840, 10, 0, Math.PI*2); ctx.stroke(); // Bánh 2
+    ctx.beginPath(); ctx.moveTo(3060, 830); ctx.lineTo(3090, 810); ctx.stroke(); // Tay cầm gãy
+    ctx.beginPath(); ctx.moveTo(2980, 840); ctx.lineTo(2950, 820); ctx.stroke(); // Mảnh vỡ rải rác
+
+    // --- VẼ QUÁI VẬT (MỚI) ---
+    ctx.strokeStyle = "#c53030"; // Màu đỏ hung hãn
+    ctx.lineWidth = 4;
+    ctx.lineCap = "round";
+    // Đầu quái vật
+    ctx.beginPath(); ctx.arc(enemy.x + 20, enemy.y + 15, 12, 0, Math.PI * 2); ctx.stroke();
+    // Thân
+    ctx.beginPath(); ctx.moveTo(enemy.x + 20, enemy.y + 27); ctx.lineTo(enemy.x + 20, enemy.y + 40); ctx.stroke();
+    // Tay chân
+    ctx.beginPath(); ctx.moveTo(enemy.x + 5, enemy.y + 35); ctx.lineTo(enemy.x + 35, enemy.y + 35); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(enemy.x + 20, enemy.y + 40); ctx.lineTo(enemy.x + 10, enemy.y + 50); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(enemy.x + 20, enemy.y + 40); ctx.lineTo(enemy.x + 30, enemy.y + 50); ctx.stroke();
+
+    if (enemy.isChasing) {
+        ctx.fillStyle = "#e53e3e";
+        ctx.font = "bold 24px Arial";
+        ctx.fillText("!", enemy.x + 20, enemy.y - 10);
+        ctx.font = "14px Arial";
+        ctx.fillText("Kẻ địch phát hiện", enemy.x + 20, enemy.y - 30);
+    }
+
+    // Gai
+    ctx.fillStyle = "#e53e3e";
+    spikes.forEach(spike => {
+        let spikeWidth = 20; let numSpikes = spike.width / spikeWidth;
+        for (let i = 0; i < numSpikes; i++) {
+            ctx.beginPath(); ctx.moveTo(spike.x + (i * spikeWidth), spike.y + spike.height); ctx.lineTo(spike.x + (i * spikeWidth) + (spikeWidth / 2), spike.y); ctx.lineTo(spike.x + (i * spikeWidth) + spikeWidth, spike.y + spike.height); ctx.fill();
+        }
+    });
+
+    // Cờ đích đến (dưới vực)
+    ctx.fillStyle = "#38a169"; ctx.fillRect(finishFlag.x + 10, finishFlag.y, 40, 25);
+    ctx.fillStyle = "#718096"; ctx.fillRect(finishFlag.x, finishFlag.y, 10, finishFlag.height);
+
+    // Vẽ nhân vật
+    ctx.strokeStyle = "#1a202c";
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    
+    if (!player.isCrouching) {
+        ctx.beginPath(); ctx.arc(player.x + 15, player.y + 10, 10, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(player.x + 15, player.y + 20); ctx.lineTo(player.x + 15, player.y + 40); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(player.x + 2, player.y + 30); ctx.lineTo(player.x + 28, player.y + 30); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(player.x + 15, player.y + 40); ctx.lineTo(player.x + 5, player.y + 50); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(player.x + 15, player.y + 40); ctx.lineTo(player.x + 25, player.y + 50); ctx.stroke();
+    } else {
+        ctx.beginPath(); ctx.arc(player.x + 15, player.y + 6, 8, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(player.x + 15, player.y + 14); ctx.lineTo(player.x + 15, player.y + 20); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(player.x + 15, player.y + 14); ctx.lineTo(player.x + 5, player.y + 22); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(player.x + 15, player.y + 14); ctx.lineTo(player.x + 25, player.y + 22); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(player.x + 15, player.y + 20); ctx.lineTo(player.x + 5, player.y + 25); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(player.x + 15, player.y + 20); ctx.lineTo(player.x + 25, player.y + 25); ctx.stroke();
+    }
+
+    // --- CHỮ HƯỚNG DẪN CŨ ---
+    ctx.fillStyle = "#e53e3e"; ctx.font = "bold 16px Arial"; ctx.textAlign = "center";
+    ctx.fillText("Hướng dẫn nhảy lên", 340, 200); ctx.fillText("vật chắn đường", 340, 220);
+    ctx.strokeStyle = "#e53e3e"; ctx.beginPath(); ctx.arc(340, 260, 40, Math.PI, 1.8 * Math.PI); ctx.stroke();
+
+    ctx.fillText("Hướng dẫn trèo", 680, 100); ctx.font = "14px Arial"; ctx.fillText("(Bấm ↑ liên tục)", 680, 120);
+    ctx.beginPath(); ctx.moveTo(680, 130); ctx.lineTo(730, 180); ctx.stroke();
+
+    ctx.font = "bold 16px Arial"; ctx.fillText("Ngồi", 1020, 150); ctx.font = "14px Arial"; ctx.fillText("(Giữ phím ↓)", 1020, 170);
+    ctx.beginPath(); ctx.moveTo(1020, 190); ctx.lineTo(1020, 260); ctx.moveTo(1005, 245); ctx.lineTo(1020, 260); ctx.lineTo(1035, 245); ctx.stroke();
+
+    ctx.font = "bold 16px Arial"; ctx.fillText("Nhảy qua cơ chế bẫy gai", 1550, 150);
+    ctx.beginPath(); ctx.arc(1550, 250, 100, Math.PI * 1.2, Math.PI * 1.8); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(1640, 150); ctx.lineTo(1650, 165); ctx.lineTo(1620, 160); ctx.stroke();
+
+    ctx.fillText("Canh thời điểm để", 2150, 120); ctx.fillText("nhảy lên bệ di chuyển", 2150, 140);
+    ctx.beginPath(); ctx.moveTo(2100, 160); ctx.lineTo(2200, 160); ctx.stroke(); ctx.beginPath(); ctx.moveTo(2100, 160); ctx.lineTo(2110, 150); ctx.stroke(); ctx.beginPath(); ctx.moveTo(2100, 160); ctx.lineTo(2110, 170); ctx.stroke(); ctx.beginPath(); ctx.moveTo(2200, 160); ctx.lineTo(2190, 150); ctx.stroke(); ctx.beginPath(); ctx.moveTo(2200, 160); ctx.lineTo(2190, 170); ctx.stroke();
+
+    ctx.font = "bold 16px Arial"; ctx.fillText("Kích hoạt cơ quan", 2465, 200);
+    ctx.beginPath(); ctx.moveTo(2465, 210); ctx.lineTo(2465, 280); ctx.moveTo(2455, 270); ctx.lineTo(2465, 280); ctx.lineTo(2475, 270); ctx.stroke();
+    
+    if (!fallingBlock.isFalling || fallingBlock.y < fallingBlock.targetY) {
+        ctx.strokeStyle = "#e53e3e"; ctx.beginPath(); ctx.moveTo(2790, fallingBlock.y + fallingBlock.height + 10); ctx.lineTo(2790, fallingBlock.y + fallingBlock.height + 60); ctx.stroke(); ctx.beginPath(); ctx.moveTo(2780, fallingBlock.y + fallingBlock.height + 50); ctx.lineTo(2790, fallingBlock.y + fallingBlock.height + 60); ctx.lineTo(2800, fallingBlock.y + fallingBlock.height + 50); ctx.stroke();
+    }
+
+    ctx.fillText("Nhảy bám", 2850, 50);
+    ctx.beginPath(); ctx.moveTo(2790, 200); ctx.quadraticCurveTo(2850, 100, 2890, 160); ctx.stroke(); ctx.beginPath(); ctx.moveTo(2890, 160); ctx.lineTo(2875, 150); ctx.stroke(); ctx.beginPath(); ctx.moveTo(2890, 160); ctx.lineTo(2880, 175); ctx.stroke();
+
+    ctx.restore(); 
+
+    // HIỂN THỊ MÀN HÌNH CHIẾN THẮNG
+    if (isVictory) {
+        ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        
+        ctx.fillStyle = "#48bb78";
+        ctx.font = "bold 40px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("CHÚC MỪNG!", canvas.width / 2, canvas.height / 2 - 20);
+        
+        ctx.fillStyle = "white";
+        ctx.font = "20px Arial";
+        ctx.fillText("Bạn đã sống sót qua màn hướng dẫn!", canvas.width / 2, canvas.height / 2 + 20);
+        ctx.font = "14px Arial";
+        ctx.fillText("Nhấn F5 để chơi lại", canvas.width / 2, canvas.height / 2 + 50);
+    }
+}
+
+update();
+</script>
+</body>
+</html>
